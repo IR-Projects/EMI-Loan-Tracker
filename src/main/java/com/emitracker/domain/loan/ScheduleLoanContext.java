@@ -1,5 +1,7 @@
 package com.emitracker.domain.loan;
 
+import com.emitracker.domain.event.EventPublisher;
+import com.emitracker.domain.event.LoanStateChanged;
 import com.emitracker.domain.loan.state.ActiveState;
 import com.emitracker.domain.loan.state.LoanContext;
 import com.emitracker.domain.loan.state.LoanState;
@@ -46,14 +48,23 @@ public final class ScheduleLoanContext implements LoanContext {
     private final Schedule schedule;
     private final int gracePeriodDays;
     private final int delinquencyThresholdDays;
+    private final EventPublisher events;
     private final Set<Integer> paid = new HashSet<>();
     private final List<Transition> auditTrail = new ArrayList<>();
 
     private LoanState state = ActiveState.INSTANCE;
     private LocalDate today;
 
+    /** A context that keeps its audit trail but announces nothing. */
     public ScheduleLoanContext(Schedule schedule, int gracePeriodDays,
                                int delinquencyThresholdDays, LocalDate today) {
+        this(schedule, gracePeriodDays, delinquencyThresholdDays, today, EventPublisher.none());
+    }
+
+    /** A context that also publishes a {@link LoanStateChanged} event for every transition. */
+    public ScheduleLoanContext(Schedule schedule, int gracePeriodDays,
+                               int delinquencyThresholdDays, LocalDate today, EventPublisher events) {
+        this.events = Objects.requireNonNull(events, "events must not be null");
         this.schedule = Objects.requireNonNull(schedule, "schedule must not be null");
         if (gracePeriodDays < 0) {
             throw new IllegalArgumentException("gracePeriodDays must be >= 0");
@@ -106,6 +117,7 @@ public final class ScheduleLoanContext implements LoanContext {
         if (to != from) {
             state = to;
             auditTransition(event, from, to);
+            events.publish(new LoanStateChanged(schedule.getLoanId(), event, stateName(from), stateName(to), today));
         }
     }
 
@@ -159,6 +171,11 @@ public final class ScheduleLoanContext implements LoanContext {
     /** Unmodifiable, in the order the transitions happened. */
     public List<Transition> getAuditTrail() {
         return Collections.unmodifiableList(auditTrail);
+    }
+
+    /** {@code OverdueState} becomes {@code Overdue}. */
+    private static String stateName(LoanState state) {
+        return state.getClass().getSimpleName().replaceAll("State$", "");
     }
 
     private java.util.stream.Stream<Installment> unpaid() {

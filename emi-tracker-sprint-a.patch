@@ -1,0 +1,1043 @@
+diff --git a/README.md b/README.md
+index 389417f..4e0971c 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,82 @@
+-# EMI-Loan-Tracker
+\ No newline at end of file
++# EMI-Loan-Tracker
++
++A loan and EMI tracker written in Java (Maven). It is being built as a course project for
++*Software Design and Architecture*, with the aim of looking simple while handling the parts of
++lending that are easy to get wrong: **money precision, a loan state machine, late fees and
++idempotent payments**.
++
++## Status
++
++Work in progress. The domain core is implemented and unit-tested; the amortization engine,
++payments and persistence are not built yet.
++
++| Area | State |
++|---|---|
++| `Money` value object (integer minor units, explicit rounding) | Done, tested |
++| `Loan` domain model with validation | Done, tested |
++| Loan lifecycle (State pattern: Active → Due → Overdue → Delinquent → Closed) | Done, tested against a fake context |
++| Rate lookup (Strategy: fixed and floating) | Done, tested |
++| Loan creation (Factory Method + Builder) | Done, tested |
++| `Schedule` / `Installment` data model | Skeleton: holds and validates a schedule, does not generate one |
++| Amortization engine (EMI, remainder handling) | Not started |
++| Late fees and payment allocation | Not started |
++| Payments (idempotency keys, webhook, gateway adapter) | Not started |
++| Append-only ledger on PostgreSQL | Not started |
++| Domain events, notifications, audit log | Not started |
++| Web UI (Thymeleaf) | Not started |
++
++## Architecture
++
++Layered architecture with event-driven side effects and a server-rendered UI:
++
++1. Presentation (Spring Boot MVC + Thymeleaf), planned
++2. Application services
++3. Domain
++4. Repository / infrastructure (PostgreSQL with an append-only ledger), planned
++
++Money is held as `long` minor units, never floating point. The domain layer has no framework
++dependencies. The reasoning, alternatives and trade-offs are in
++[`docs/architecture-decision.md`](docs/architecture-decision.md).
++
++## Design patterns
++
++| Pattern | Where | Purpose |
++|---|---|---|
++| State | `domain/loan/state` (`LoanState` and five states) | Loan lifecycle transitions without `switch` chains |
++| Strategy | `domain/rate` (`RateStrategy`, `FixedRateStrategy`, `FloatingRateStrategy`) | Interchangeable rate lookup |
++| Factory Method | `domain/LoanFactory` | Creates fixed- and floating-rate loans |
++| Builder | `domain/LoanBuilder` (`Loan.builder()`) | Assembles a `Loan` from its many fields |
++| Facade, Adapter | Planned | Amortization engine boundary, payment gateway boundary |
++
++How the SOLID principles apply, with one documented refactor and the known gaps, is in
++[`docs/solid-design.md`](docs/solid-design.md).
++
++## Project layout
++
++```
++src/main/java/com/emitracker/domain
++├── Loan, LoanBuilder, LoanFactory, LoanStatus, RateType, Money
++├── loan/state      State pattern: LoanState, LoanContext, five state classes
++├── rate            Strategy pattern: RateStrategy and implementations
++└── schedule        Schedule, Installment (skeleton)
++src/test/java/...   JUnit 5 tests mirroring the main packages
++docs/               Architecture decision, SOLID write-up, UI/DB/UML drafts (PDF)
++```
++
++## Build and test
++
++Requires Java 25 and Maven.
++
++```
++mvn test
++```
++
++## Roadmap
++
++1. Real `LoanContext` implementation backed by a schedule
++2. Amortization engine (EMI formula; last installment absorbs the rounding remainder)
++3. Late fees (grace period, fixed and daily-accruing) and payment allocation (fees → interest → principal)
++4. Payment processing with idempotency keys, behind an adapter, with retry and circuit breaker
++5. Ledger and PostgreSQL persistence
++6. Domain events feeding notifications and the audit log
++7. Thymeleaf web UI
+diff --git a/docs/architecture-decision.md b/docs/architecture-decision.md
+index 339e824..4ead360 100644
+--- a/docs/architecture-decision.md
++++ b/docs/architecture-decision.md
+@@ -1,8 +1,8 @@
+ # Architecture Decision: Layered + Event-Driven Loan/EMI Tracker
+ 
+-**Status:** Proposed  
++**Status:** Accepted  
+ **Deciders:** Person A, Person B  
+-**Date:** 2026-10-09
++**Date:** 2026-10-09 (last updated 2026-11-01)
+ 
+ ## Context
+ 
+@@ -86,7 +86,12 @@ Negative:
+ 
+ ## Sprint A justification
+ 
+-This satisfies the requirement for an architectural style chosen and justified in writing. It also supports the required patterns: State for loan lifecycle, Factory Method for loan/schedule creation, and Facade/Adapter for engine and gateway boundaries. The presentation layer is included to satisfy the professor's UI requirement.
++This satisfies the requirement for an architectural style chosen and justified in writing. It also supports the required patterns:
++
++- **Implemented:** State (loan lifecycle), Strategy (rate lookup), Factory Method (loan creation by rate type), Builder (assembling a `Loan` from its many fields).
++- **Planned:** Facade (amortization engine boundary) and Adapter (payment gateway boundary).
++
++The presentation layer is included to satisfy the professor's UI requirement. See `docs/solid-design.md` for how the SOLID principles map onto the code that exists today.
+ 
+ ## ADR Candidates
+ 
+diff --git a/docs/architecture-decisions.md b/docs/architecture-decisions.md
+deleted file mode 100644
+index 0fe7321..0000000
+--- a/docs/architecture-decisions.md
++++ /dev/null
+@@ -1,89 +0,0 @@
+-# Architecture Decision: Layered + Event-Driven Loan/EMI Tracker
+-
+-**Status:** Accepted  
+-**Deciders:** Person A, Person B  
+-**Date:** 2026-10-09
+-
+-## Context
+-
+-We are building a Loan/EMI tracker for a two-person Software Design and Architecture course project. The system must handle money precision, amortization schedules, loan state transitions, late fees, idempotent payments, notifications, audit logging, and a required web UI. The team has limited time and other coursework, so the architecture must be small, correct, and well-documented rather than wide.
+-
+-**Known constraints:**
+-- Build tool: Maven.
+-- Java: 25 LTS.
+-- Package root: `com.emitracker`.
+-- Persistence: PostgreSQL (planned).
+-- UI: required by the professor.
+-
+-## Decision
+-
+-We will use a **layered architecture with event-driven side effects** and a **server-rendered presentation layer**.
+-
+-Layers:
+-1. Presentation (Spring Boot MVC + Thymeleaf)
+-2. Application services
+-3. Domain layer
+-4. Repository / infrastructure layer
+-
+-Domain events are emitted for balance-affecting or lifecycle-changing operations. Consumers handle notifications and audit logs. Initially the event bus is in-process behind an interface, so it can be replaced by a broker later if needed.
+-
+-Persistence: PostgreSQL with an **append-only ledger table** for balance-affecting entries. Money is stored as integer minor units or `BigDecimal`, never floating point.
+-
+-UI: Spring Boot MVC with Thymeleaf server-side rendering. No separate SPA to avoid an additional build toolchain, CORS, and auth complexity under our time constraints.
+-
+-## Alternatives considered
+-
+-### Plain layered architecture
+-- Simpler initially.
+-- But notifications and audit logging would be coupled to core services.
+-- Harder to test and extend.
+-
+-### Microservices
+-- Good for scaling and bounded contexts.
+-- Too much operational complexity for a two-person course project.
+-- Distributed transactions and debugging would slow us down.
+-
+-### Full event sourcing
+-- Strong audit and replay story.
+-- Overkill for the project timeline.
+-- We only need an append-only ledger and domain events, not full event sourcing.
+-
+-### Separate SPA (React/Angular/Vue)
+-- Rich UI.
+-- Rejected: adds a second build toolchain, API contract, CORS, and auth overhead for a two-person team on a deadline.
+-
+-## Consequences
+-
+-Positive:
+-- Clear separation of concerns.
+-- Domain logic stays testable without framework or database.
+-- Notifications and audit can be added without changing the engine.
+-- Ledger gives traceability and replayability.
+-- One build tool (Maven) covers backend and UI.
+-
+-Negative:
+-- More interfaces and indirection.
+-- Eventual consistency between ledger, state, notifications, and audit must be accepted or handled.
+-- In-process events are not durable unless we add an outbox later.
+-- Thymeleaf is less interactive than a SPA; acceptable for the course scope.
+-
+-## How this addresses the five hard problems
+-
+-1. **Amortization engine**  
+-   Lives in the domain layer. Schedules are stored, regenerated explicitly, and tested against hand-calculated values.
+-
+-2. **Money precision**  
+-   `Money` uses integer minor units or `BigDecimal`. Rounding rules are explicit. Last installment absorbs remainder.
+-
+-3. **Loan state machine**  
+-   State pattern in the domain layer. Transitions are idempotent and auditable.
+-
+-4. **Late fees**  
+-   Fee policies are pluggable (Strategy). Payment allocation order is penalty → interest → principal.
+-
+-5. **Payments**  
+-   Payment service uses idempotency keys backed by a unique constraint. Gateway is behind an Adapter. Retries use a circuit breaker.
+-
+-## Sprint A justification
+-
+-This satisfies the requirement for an architectural style chosen and justified in writing. It also supports the required patterns: State for loan lifecycle, Factory/Builder for loan/schedule creation, and Facade/Adapter for engine and gateway boundaries. The presentation layer is included to satisfy the professor's UI requirement.
+\ No newline at end of file
+diff --git a/docs/solid-design.md b/docs/solid-design.md
+new file mode 100644
+index 0000000..7c87514
+--- /dev/null
++++ b/docs/solid-design.md
+@@ -0,0 +1,174 @@
++# SOLID Design Write-up
++
++This document records (1) one documented refactor that was applied to the code, and (2) how the
++SOLID principles map onto the design as it exists today, including where it still falls short.
++Everything below was checked against the code in this repository; the "rejected design" in
++section 2 is a sketch of an alternative we did *not* build, not part of the git history.
++
++---
++
++## 1. Documented refactor: `LoanFactory` stops calling the 13-argument constructor
++
++### Before
++
++`LoanFactory.build(...)` created a `Loan` with a positional call to the constructor:
++
++```java
++return new Loan(
++        UUID.randomUUID(),
++        userId,
++        name,
++        description,
++        principal,
++        interestRateBps,
++        tenureMonths,
++        dueDayOfMonth,
++        gracePeriodDays,
++        startDate,
++        lenderName,
++        rateType,
++        LoanStatus.ACTIVE
++);
++```
++
++Problems:
++
++- **Thirteen positional parameters, four of them adjacent `int`s** (`interestRateBps`,
++  `tenureMonths`, `dueDayOfMonth`, `gracePeriodDays`). Swapping two compiles fine and fails only
++  at runtime, or not at all, if both values happen to be valid.
++- **The factory carried assembly details** (generating the id, picking the default status) on
++  top of its real job of deciding *what kind* of loan to create.
++
++### After
++
++A `LoanBuilder` (obtained with `Loan.builder()`) names every field at the call site and owns the
++defaults (random id, no description, zero grace days, `ACTIVE`). The factory now only decides
++rate type and starting status:
++
++```java
++return Loan.builder()
++        .userId(userId)
++        .name(name)
++        .description(description)
++        .principal(principal)
++        .interestRateBps(interestRateBps)
++        .tenureMonths(tenureMonths)
++        .dueDayOfMonth(dueDayOfMonth)
++        .gracePeriodDays(gracePeriodDays)
++        .startDate(startDate)
++        .lenderName(lenderName)
++        .rateType(rateType)
++        .status(LoanStatus.ACTIVE)
++        .build();
++```
++
++### Principles served
++
++| Principle | How |
++|---|---|
++| **SRP** | `Loan` = a valid loan; `LoanBuilder` = assembling one; `LoanFactory` = choosing fixed vs. floating. Each has one reason to change. |
++| **DRY / single source of validation** | The builder does *not* re-implement business rules. They stay in the `Loan` constructor, so there is one place where an invalid loan is rejected. |
++
++### Behaviour preserved
++
++The existing `LoanFactoryTest` cases (null user id → `NullPointerException`, tenure 0 →
++`IllegalArgumentException`, unique ids, correct rate type and status) exercise the factory
++through the builder and are unchanged. `LoanBuilderTest` covers the builder itself.
++
++### Not refactored yet
++
++`Loan`'s own `with…` methods still call the 13-argument constructor (they copy the loan with
++one field changed), as do 15 call sites in `LoanTest`. That is acceptable for now but is the next
++candidate if the constructor grows.
++
++---
++
++## 2. How the code maps onto SOLID
++
++### The rejected alternative
++
++The simplest design is one class that knows everything about a loan:
++
++```java
++// REJECTED: sketch only, not in this repository
++class Loan {
++    LoanStatus status;
++    RateType rateType;
++    int fixedBps;
++    NavigableMap<LocalDate, Integer> floatingRates;
++
++    void onPayment() {
++        switch (status) {
++            case ACTIVE     -> { /* ... */ }
++            case DUE        -> { /* ... */ }
++            case OVERDUE    -> { /* ... */ }
++            case DELINQUENT -> { /* ... */ }
++            case CLOSED     -> { /* ... */ }
++        }
++    }
++
++    int rateAt(LocalDate date) {
++        if (rateType == RateType.FIXED) return fixedBps;
++        return floatingRates.floorEntry(date).getValue();
++    }
++
++    static Loan newFixed(/* ... */) { /* creation logic */ }
++}
++```
++
++Rejected because a new state, a new rate rule, or a new way to create loans would all edit this
++one class, its `switch` and `if` chains would grow with every feature, and rate logic could not
++be tested without building a whole loan.
++
++### What the code does instead
++
++| Responsibility | Class(es) |
++|---|---|
++| What a loan is (data + validation, immutable) | `Loan` |
++| Assembling a loan | `LoanBuilder` |
++| Choosing the kind of loan to create | `LoanFactory` |
++| Lifecycle transitions | `LoanState` and `ActiveState`, `DueState`, `OverdueState`, `DelinquentState`, `ClosedState` |
++| Which interest rate applies on a date | `RateStrategy`, `FixedRateStrategy`, `FloatingRateStrategy` |
++| Money arithmetic and rounding | `Money` |
++| Amortization schedule data and its invariants (skeleton) | `Schedule`, `Installment` |
++
++### Principle by principle
++
++**S: Single Responsibility.** Each class in the table above has one reason to change. `Loan`
++holds no transition logic and no rate logic; the states hold no data; `Money` is the only place
++that rounds.
++
++**O: Open/Closed.** A new rate rule (for example a capped rate) is a new `RateStrategy`
++implementation; code written against the interface does not change. *Limit:* adding a new loan
++state means writing a class **and** editing the neighbouring states that should transition into
++it, because states return concrete singletons such as `DueState.INSTANCE`. The pattern removes
++the `switch`, but it does not make state changes fully additive.
++
++**L: Liskov Substitution.** Every `LoanState` honours the same contract: each `on…` event returns
++the resulting state, never `null`, and the default is "no change" (`this`). `ClosedState` is
++terminal: it relies on those defaults and returns itself for `onLoanSettled`, so nothing can move
++a closed loan. `RateStrategy` documents that it may throw `IllegalArgumentException` when no rate
++exists for a date, and both implementations reject a `null` date the same way.
++
++**I: Interface Segregation.** `RateStrategy` is a single method. *Weaker spot:* `LoanContext`
++mixes four read-only questions the states ask (`hasDueInstallment`, `hasOverdueInstallment`,
++`isDelinquencyThresholdReached`, `isFullySettled`) with the mutators used by whoever applies a
++transition (`getState`, `setState`, `auditTransition`). Splitting it into a read-only facts
++interface and a transition interface is a reasonable later cleanup.
++
++**D: Dependency Inversion.** The states depend on the `LoanContext` abstraction, not on `Loan`,
++`Schedule` or a database, so they are tested with a `FakeLoanContext`. The domain package imports
++no framework classes (no Spring, no JPA), keeping it testable without a container, as the
++architecture decision requires.
++
++---
++
++## 3. Known gaps
++
++- **`Loan` is not yet wired to the state objects.** It stores a plain `LoanStatus`; no class
++  implements `LoanContext` yet. That implementation depends on the schedule and payment work.
++- **`RateStrategy` is not yet used by anything outside its own package and tests.** `Loan` stores
++  `interestRateBps` and a `RateType`; the amortization engine is where a strategy will be injected.
++- **`Schedule` and `Installment` are skeletons.** They enforce invariants but nothing generates a
++  schedule yet (EMI formula, month-end handling, last installment absorbing the remainder).
++- **`LoanContext` is wider than the states need** (see Interface Segregation above).
+diff --git a/src/main/java/com/emitracker/domain/Loan.java b/src/main/java/com/emitracker/domain/Loan.java
+index 32fdcb6..1ea772f 100644
+--- a/src/main/java/com/emitracker/domain/Loan.java
++++ b/src/main/java/com/emitracker/domain/Loan.java
+@@ -82,6 +82,11 @@ public final class Loan {
+     }
+ 
+ 
++    /** Starts a {@link LoanBuilder}; prefer it over the 13-argument constructor. */
++    public static LoanBuilder builder() {
++        return new LoanBuilder();
++    }
++
+         public UUID getId() {
+         return id;
+     }
+diff --git a/src/main/java/com/emitracker/domain/LoanBuilder.java b/src/main/java/com/emitracker/domain/LoanBuilder.java
+new file mode 100644
+index 0000000..6a0313b
+--- /dev/null
++++ b/src/main/java/com/emitracker/domain/LoanBuilder.java
+@@ -0,0 +1,137 @@
++package com.emitracker.domain;
++
++import java.time.LocalDate;
++import java.util.UUID;
++
++/**
++ * Builder for {@link Loan}.
++ *
++ * <p>{@code Loan} has thirteen constructor parameters, several of them the same type
++ * (four {@code int}s in a row), which makes positional calls easy to get wrong. The builder
++ * names every field at the call site and supplies sensible defaults for the ones that have an
++ * obvious default: a random id, no description, a zero-day grace period and {@link LoanStatus#ACTIVE}.
++ *
++ * <p>The builder does <em>not</em> duplicate validation. Business rules (positive principal,
++ * tenure &gt; 0, valid due day, non-blank names, and so on) stay in the {@link Loan} constructor,
++ * so there is a single place where an invalid loan is rejected. The only thing the builder checks
++ * itself is that the numeric fields were set at all, because an unset {@code int} would otherwise
++ * be silently read as {@code 0}.
++ */
++public final class LoanBuilder {
++
++    private UUID id;
++    private UUID userId;
++    private String name;
++    private String description;
++    private Money principal;
++    private Integer interestRateBps;
++    private Integer tenureMonths;
++    private Integer dueDayOfMonth;
++    private Integer gracePeriodDays;
++    private LocalDate startDate;
++    private String lenderName;
++    private RateType rateType;
++    private LoanStatus status;
++
++    LoanBuilder() {
++        // Obtain instances through Loan.builder().
++    }
++
++    public LoanBuilder id(UUID id) {
++        this.id = id;
++        return this;
++    }
++
++    public LoanBuilder userId(UUID userId) {
++        this.userId = userId;
++        return this;
++    }
++
++    public LoanBuilder name(String name) {
++        this.name = name;
++        return this;
++    }
++
++    public LoanBuilder description(String description) {
++        this.description = description;
++        return this;
++    }
++
++    public LoanBuilder principal(Money principal) {
++        this.principal = principal;
++        return this;
++    }
++
++    public LoanBuilder interestRateBps(int interestRateBps) {
++        this.interestRateBps = interestRateBps;
++        return this;
++    }
++
++    public LoanBuilder tenureMonths(int tenureMonths) {
++        this.tenureMonths = tenureMonths;
++        return this;
++    }
++
++    public LoanBuilder dueDayOfMonth(int dueDayOfMonth) {
++        this.dueDayOfMonth = dueDayOfMonth;
++        return this;
++    }
++
++    public LoanBuilder gracePeriodDays(int gracePeriodDays) {
++        this.gracePeriodDays = gracePeriodDays;
++        return this;
++    }
++
++    public LoanBuilder startDate(LocalDate startDate) {
++        this.startDate = startDate;
++        return this;
++    }
++
++    public LoanBuilder lenderName(String lenderName) {
++        this.lenderName = lenderName;
++        return this;
++    }
++
++    public LoanBuilder rateType(RateType rateType) {
++        this.rateType = rateType;
++        return this;
++    }
++
++    public LoanBuilder status(LoanStatus status) {
++        this.status = status;
++        return this;
++    }
++
++    /**
++     * Builds the loan.
++     *
++     * @throws IllegalStateException if interest rate, tenure or due day were never set
++     * @throws IllegalArgumentException if a value breaks a business rule checked by the
++     *         {@link Loan} constructor (a missing object field such as {@code principal}
++     *         surfaces as a {@link NullPointerException} from that same constructor)
++     */
++    public Loan build() {
++        return new Loan(
++                id != null ? id : UUID.randomUUID(),
++                userId,
++                name,
++                description,
++                principal,
++                requireSet(interestRateBps, "interestRateBps"),
++                requireSet(tenureMonths, "tenureMonths"),
++                requireSet(dueDayOfMonth, "dueDayOfMonth"),
++                gracePeriodDays != null ? gracePeriodDays : 0,
++                startDate,
++                lenderName,
++                rateType,
++                status != null ? status : LoanStatus.ACTIVE
++        );
++    }
++
++    private static int requireSet(Integer value, String field) {
++        if (value == null) {
++            throw new IllegalStateException(field + " must be set before build()");
++        }
++        return value;
++    }
++}
+diff --git a/src/main/java/com/emitracker/domain/LoanFactory.java b/src/main/java/com/emitracker/domain/LoanFactory.java
+index 2d223ca..0728467 100644
+--- a/src/main/java/com/emitracker/domain/LoanFactory.java
++++ b/src/main/java/com/emitracker/domain/LoanFactory.java
+@@ -62,20 +62,21 @@ public class LoanFactory {
+ 
+         Objects.requireNonNull(userId, "userId must not be null");
+ 
+-        return new Loan(
+-                UUID.randomUUID(),
+-                userId,
+-                name,
+-                description,
+-                principal,
+-                interestRateBps,
+-                tenureMonths,
+-                dueDayOfMonth,
+-                gracePeriodDays,
+-                startDate,
+-                lenderName,
+-                rateType,
+-                LoanStatus.ACTIVE
+-        );
++        // The factory decides *what kind* of loan to make (rate type, starting status);
++        // the builder takes care of assembling the many fields.
++        return Loan.builder()
++                .userId(userId)
++                .name(name)
++                .description(description)
++                .principal(principal)
++                .interestRateBps(interestRateBps)
++                .tenureMonths(tenureMonths)
++                .dueDayOfMonth(dueDayOfMonth)
++                .gracePeriodDays(gracePeriodDays)
++                .startDate(startDate)
++                .lenderName(lenderName)
++                .rateType(rateType)
++                .status(LoanStatus.ACTIVE)
++                .build();
+     }
+ }
+\ No newline at end of file
+diff --git a/src/main/java/com/emitracker/domain/schedule/Installment.java b/src/main/java/com/emitracker/domain/schedule/Installment.java
+new file mode 100644
+index 0000000..a94bdae
+--- /dev/null
++++ b/src/main/java/com/emitracker/domain/schedule/Installment.java
+@@ -0,0 +1,58 @@
++package com.emitracker.domain.schedule;
++
++import com.emitracker.domain.Money;
++
++import java.time.LocalDate;
++import java.util.Objects;
++
++/**
++ * One row of an amortization schedule: what is due on {@code dueDate}, split into principal
++ * and interest, and what is still owed on the loan after it is paid.
++ *
++ * <p><strong>Skeleton.</strong> This only models the data and its invariants. Whether an
++ * installment has been paid, is due or is overdue is deliberately not stored here yet; that
++ * belongs to the payment/ledger work and will feed {@code LoanContext}
++ * ({@code hasDueInstallment()}, {@code hasOverdueInstallment()}).
++ *
++ * @param number       1-based position in the schedule
++ * @param dueDate      date the installment falls due
++ * @param principal    part of this installment that repays principal (never negative)
++ * @param interest     part of this installment that is interest (never negative)
++ * @param balanceAfter outstanding principal once this installment is paid (never negative)
++ */
++public record Installment(
++        int number,
++        LocalDate dueDate,
++        Money principal,
++        Money interest,
++        Money balanceAfter) {
++
++    public Installment {
++        if (number < 1) {
++            throw new IllegalArgumentException("number must be >= 1");
++        }
++        Objects.requireNonNull(dueDate, "dueDate must not be null");
++        Objects.requireNonNull(principal, "principal must not be null");
++        Objects.requireNonNull(interest, "interest must not be null");
++        Objects.requireNonNull(balanceAfter, "balanceAfter must not be null");
++
++        if (!principal.currency().equals(interest.currency())
++                || !principal.currency().equals(balanceAfter.currency())) {
++            throw new IllegalArgumentException("all amounts of an installment must share one currency");
++        }
++        if (principal.isNegative()) {
++            throw new IllegalArgumentException("principal must not be negative");
++        }
++        if (interest.isNegative()) {
++            throw new IllegalArgumentException("interest must not be negative");
++        }
++        if (balanceAfter.isNegative()) {
++            throw new IllegalArgumentException("balanceAfter must not be negative");
++        }
++    }
++
++    /** Principal plus interest: the amount the borrower owes for this installment. */
++    public Money totalDue() {
++        return principal.plus(interest);
++    }
++}
+diff --git a/src/main/java/com/emitracker/domain/schedule/Schedule.java b/src/main/java/com/emitracker/domain/schedule/Schedule.java
+new file mode 100644
+index 0000000..7c333c9
+--- /dev/null
++++ b/src/main/java/com/emitracker/domain/schedule/Schedule.java
+@@ -0,0 +1,92 @@
++package com.emitracker.domain.schedule;
++
++import com.emitracker.domain.Money;
++
++import java.util.List;
++import java.util.Objects;
++import java.util.UUID;
++
++/**
++ * The stored amortization schedule of one loan: an immutable, ordered list of
++ * {@link Installment}s.
++ *
++ * <p><strong>Skeleton.</strong> This class holds and validates a schedule; it does not
++ * <em>create</em> one. The EMI formula, month-end date handling and the rule that the last
++ * installment absorbs the rounding remainder belong to a future schedule generator (the
++ * amortization engine), which will return a {@code Schedule}. Schedules are stored and only
++ * regenerated explicitly (prepayment, part-payment, rate change), as described in
++ * {@code docs/architecture-decision.md}.
++ *
++ * <p>Invariants enforced here: at least one installment; installments numbered 1..n with no
++ * gaps; due dates strictly increasing; one currency throughout.
++ */
++public final class Schedule {
++
++    private final UUID loanId;
++    private final List<Installment> installments;
++
++    public Schedule(UUID loanId, List<Installment> installments) {
++        this.loanId = Objects.requireNonNull(loanId, "loanId must not be null");
++        Objects.requireNonNull(installments, "installments must not be null");
++        if (installments.isEmpty()) {
++            throw new IllegalArgumentException("a schedule needs at least one installment");
++        }
++        // List.copyOf also rejects null elements and makes the list unmodifiable.
++        this.installments = List.copyOf(installments);
++        validateOrderingAndCurrency();
++    }
++
++    private void validateOrderingAndCurrency() {
++        Installment previous = null;
++        for (int i = 0; i < installments.size(); i++) {
++            Installment current = installments.get(i);
++            if (current.number() != i + 1) {
++                throw new IllegalArgumentException(
++                        "installment numbers must run 1..n without gaps; expected "
++                                + (i + 1) + " but found " + current.number());
++            }
++            if (previous != null) {
++                if (!current.dueDate().isAfter(previous.dueDate())) {
++                    throw new IllegalArgumentException(
++                            "due dates must be strictly increasing; installment "
++                                    + current.number() + " is not after installment "
++                                    + previous.number());
++                }
++                if (!current.principal().currency().equals(previous.principal().currency())) {
++                    throw new IllegalArgumentException(
++                            "all installments of a schedule must share one currency");
++                }
++            }
++            previous = current;
++        }
++    }
++
++    public UUID getLoanId() {
++        return loanId;
++    }
++
++    /** Unmodifiable view, ordered by installment number. */
++    public List<Installment> getInstallments() {
++        return installments;
++    }
++
++    public int size() {
++        return installments.size();
++    }
++
++    public Money totalPrincipal() {
++        Money total = Money.zero(installments.get(0).principal().currency());
++        for (Installment installment : installments) {
++            total = total.plus(installment.principal());
++        }
++        return total;
++    }
++
++    public Money totalInterest() {
++        Money total = Money.zero(installments.get(0).interest().currency());
++        for (Installment installment : installments) {
++            total = total.plus(installment.interest());
++        }
++        return total;
++    }
++}
+diff --git a/src/test/java/com/emitracker/domain/LoanBuilderTest.java b/src/test/java/com/emitracker/domain/LoanBuilderTest.java
+new file mode 100644
+index 0000000..ed5a910
+--- /dev/null
++++ b/src/test/java/com/emitracker/domain/LoanBuilderTest.java
+@@ -0,0 +1,145 @@
++package com.emitracker.domain;
++
++import java.time.LocalDate;
++import java.util.Currency;
++import java.util.UUID;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++import org.junit.jupiter.api.Test;
++
++class LoanBuilderTest {
++
++    private static final Currency TRY = Currency.getInstance("TRY");
++
++    /** A builder with every required field set to a valid value. */
++    private LoanBuilder validBuilder() {
++        return Loan.builder()
++                .userId(UUID.randomUUID())
++                .name("Car Loan")
++                .principal(Money.ofMinor(1_000_000, TRY))
++                .interestRateBps(1200)
++                .tenureMonths(12)
++                .dueDayOfMonth(15)
++                .startDate(LocalDate.of(2026, 1, 1))
++                .lenderName("Test Bank")
++                .rateType(RateType.FIXED);
++    }
++
++    @Test
++    void build_withAllRequiredFields_createsLoanWithGivenValues() {
++        UUID userId = UUID.randomUUID();
++
++        Loan loan = validBuilder()
++                .userId(userId)
++                .description("For the new car")
++                .gracePeriodDays(5)
++                .build();
++
++        assertEquals(userId, loan.getUserId());
++        assertEquals("Car Loan", loan.getName());
++        assertEquals("For the new car", loan.getDescription());
++        assertEquals(Money.ofMinor(1_000_000, TRY), loan.getPrincipal());
++        assertEquals(1200, loan.getInterestRateBps());
++        assertEquals(12, loan.getTenureMonths());
++        assertEquals(15, loan.getDueDayOfMonth());
++        assertEquals(5, loan.getGracePeriodDays());
++        assertEquals(LocalDate.of(2026, 1, 1), loan.getStartDate());
++        assertEquals("Test Bank", loan.getLenderName());
++        assertEquals(RateType.FIXED, loan.getRateType());
++    }
++
++    @Test
++    void build_appliesDefaults_forIdDescriptionGraceAndStatus() {
++        Loan loan = validBuilder().build();
++
++        assertNotNull(loan.getId());
++        assertNull(loan.getDescription());
++        assertEquals(0, loan.getGracePeriodDays());
++        assertEquals(LoanStatus.ACTIVE, loan.getStatus());
++    }
++
++    @Test
++    void build_generatesDifferentIdsForSeparateBuilds() {
++        Loan a = validBuilder().build();
++        Loan b = validBuilder().build();
++
++        assertNotEquals(a.getId(), b.getId());
++    }
++
++    @Test
++    void build_honoursExplicitIdAndStatus() {
++        UUID id = UUID.randomUUID();
++
++        Loan loan = validBuilder().id(id).status(LoanStatus.OVERDUE).build();
++
++        assertEquals(id, loan.getId());
++        assertEquals(LoanStatus.OVERDUE, loan.getStatus());
++    }
++
++    @Test
++    void build_throwsIllegalState_whenTenureNotSet() {
++        LoanBuilder builder = Loan.builder()
++                .userId(UUID.randomUUID())
++                .name("Car Loan")
++                .principal(Money.ofMinor(1_000_000, TRY))
++                .interestRateBps(1200)
++                .dueDayOfMonth(15)
++                .startDate(LocalDate.of(2026, 1, 1))
++                .lenderName("Test Bank")
++                .rateType(RateType.FIXED);
++
++        IllegalStateException ex = assertThrows(IllegalStateException.class, builder::build);
++        assertTrue(ex.getMessage().contains("tenureMonths"));
++    }
++
++    @Test
++    void build_throwsIllegalState_whenInterestRateNotSet() {
++        LoanBuilder builder = Loan.builder()
++                .userId(UUID.randomUUID())
++                .name("Car Loan")
++                .principal(Money.ofMinor(1_000_000, TRY))
++                .tenureMonths(12)
++                .dueDayOfMonth(15)
++                .startDate(LocalDate.of(2026, 1, 1))
++                .lenderName("Test Bank")
++                .rateType(RateType.FIXED);
++
++        IllegalStateException ex = assertThrows(IllegalStateException.class, builder::build);
++        assertTrue(ex.getMessage().contains("interestRateBps"));
++    }
++
++    @Test
++    void build_throwsIllegalState_whenDueDayNotSet() {
++        LoanBuilder builder = Loan.builder()
++                .userId(UUID.randomUUID())
++                .name("Car Loan")
++                .principal(Money.ofMinor(1_000_000, TRY))
++                .interestRateBps(1200)
++                .tenureMonths(12)
++                .startDate(LocalDate.of(2026, 1, 1))
++                .lenderName("Test Bank")
++                .rateType(RateType.FIXED);
++
++        IllegalStateException ex = assertThrows(IllegalStateException.class, builder::build);
++        assertTrue(ex.getMessage().contains("dueDayOfMonth"));
++    }
++
++    @Test
++    void build_stillRejectsInvalidValues_viaLoanConstructor() {
++        assertThrows(IllegalArgumentException.class, () -> validBuilder().tenureMonths(0).build());
++        assertThrows(IllegalArgumentException.class, () -> validBuilder().dueDayOfMonth(32).build());
++        assertThrows(IllegalArgumentException.class, () -> validBuilder().name(" ").build());
++        assertThrows(IllegalArgumentException.class,
++                () -> validBuilder().principal(Money.zero(TRY)).build());
++    }
++
++    @Test
++    void build_throwsNullPointer_whenUserIdMissing() {
++        assertThrows(NullPointerException.class, () -> validBuilder().userId(null).build());
++    }
++}
+diff --git a/src/test/java/com/emitracker/domain/schedule/ScheduleTest.java b/src/test/java/com/emitracker/domain/schedule/ScheduleTest.java
+new file mode 100644
+index 0000000..d8c3763
+--- /dev/null
++++ b/src/test/java/com/emitracker/domain/schedule/ScheduleTest.java
+@@ -0,0 +1,129 @@
++package com.emitracker.domain.schedule;
++
++import com.emitracker.domain.Money;
++
++import java.time.LocalDate;
++import java.util.ArrayList;
++import java.util.Currency;
++import java.util.List;
++import java.util.UUID;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import org.junit.jupiter.api.Test;
++
++class ScheduleTest {
++
++    private static final Currency TRY = Currency.getInstance("TRY");
++    private static final Currency USD = Currency.getInstance("USD");
++
++    private static Money tl(long minor) {
++        return Money.ofMinor(minor, TRY);
++    }
++
++    private static Installment installment(int number, LocalDate due, long principal, long interest, long balanceAfter) {
++        return new Installment(number, due, tl(principal), tl(interest), tl(balanceAfter));
++    }
++
++    /** Hand-written two-installment schedule; no amortization maths involved. */
++    private List<Installment> twoInstallments() {
++        return List.of(
++                installment(1, LocalDate.of(2026, 2, 15), 5_000, 100, 5_000),
++                installment(2, LocalDate.of(2026, 3, 15), 5_000, 50, 0));
++    }
++
++    // ---- Installment ----
++
++    @Test
++    void installment_totalDue_isPrincipalPlusInterest() {
++        Installment i = installment(1, LocalDate.of(2026, 2, 15), 5_000, 100, 5_000);
++
++        assertEquals(tl(5_100), i.totalDue());
++    }
++
++    @Test
++    void installment_rejectsNumberBelowOne() {
++        assertThrows(IllegalArgumentException.class,
++                () -> installment(0, LocalDate.of(2026, 2, 15), 5_000, 100, 5_000));
++    }
++
++    @Test
++    void installment_rejectsNegativeAmounts() {
++        LocalDate due = LocalDate.of(2026, 2, 15);
++        assertThrows(IllegalArgumentException.class, () -> installment(1, due, -1, 100, 5_000));
++        assertThrows(IllegalArgumentException.class, () -> installment(1, due, 5_000, -1, 5_000));
++        assertThrows(IllegalArgumentException.class, () -> installment(1, due, 5_000, 100, -1));
++    }
++
++    @Test
++    void installment_rejectsMixedCurrencies() {
++        assertThrows(IllegalArgumentException.class, () ->
++                new Installment(1, LocalDate.of(2026, 2, 15),
++                        tl(5_000), Money.ofMinor(100, USD), tl(5_000)));
++    }
++
++    @Test
++    void installment_rejectsNullDueDate() {
++        assertThrows(NullPointerException.class,
++                () -> new Installment(1, null, tl(5_000), tl(100), tl(5_000)));
++    }
++
++    // ---- Schedule ----
++
++    @Test
++    void schedule_exposesInstallmentsAndTotals() {
++        UUID loanId = UUID.randomUUID();
++
++        Schedule schedule = new Schedule(loanId, twoInstallments());
++
++        assertEquals(loanId, schedule.getLoanId());
++        assertEquals(2, schedule.size());
++        assertEquals(tl(10_000), schedule.totalPrincipal());
++        assertEquals(tl(150), schedule.totalInterest());
++    }
++
++    @Test
++    void schedule_rejectsEmptyList() {
++        assertThrows(IllegalArgumentException.class, () -> new Schedule(UUID.randomUUID(), List.of()));
++    }
++
++    @Test
++    void schedule_rejectsGapsOrWrongStartInNumbering() {
++        List<Installment> startsAtTwo = List.of(
++                installment(2, LocalDate.of(2026, 2, 15), 5_000, 100, 5_000),
++                installment(3, LocalDate.of(2026, 3, 15), 5_000, 50, 0));
++
++        assertThrows(IllegalArgumentException.class, () -> new Schedule(UUID.randomUUID(), startsAtTwo));
++    }
++
++    @Test
++    void schedule_rejectsNonIncreasingDueDates() {
++        List<Installment> sameDate = List.of(
++                installment(1, LocalDate.of(2026, 2, 15), 5_000, 100, 5_000),
++                installment(2, LocalDate.of(2026, 2, 15), 5_000, 50, 0));
++
++        assertThrows(IllegalArgumentException.class, () -> new Schedule(UUID.randomUUID(), sameDate));
++    }
++
++    @Test
++    void schedule_rejectsMixedCurrenciesAcrossInstallments() {
++        List<Installment> mixed = List.of(
++                installment(1, LocalDate.of(2026, 2, 15), 5_000, 100, 5_000),
++                new Installment(2, LocalDate.of(2026, 3, 15),
++                        Money.ofMinor(5_000, USD), Money.ofMinor(50, USD), Money.zero(USD)));
++
++        assertThrows(IllegalArgumentException.class, () -> new Schedule(UUID.randomUUID(), mixed));
++    }
++
++    @Test
++    void schedule_isImmutable_evenIfCallerKeepsTheOriginalList() {
++        List<Installment> source = new ArrayList<>(twoInstallments());
++        Schedule schedule = new Schedule(UUID.randomUUID(), source);
++
++        source.clear();
++
++        assertEquals(2, schedule.size());
++        assertThrows(UnsupportedOperationException.class,
++                () -> schedule.getInstallments().add(installment(3, LocalDate.of(2026, 4, 15), 1, 1, 0)));
++    }
++}

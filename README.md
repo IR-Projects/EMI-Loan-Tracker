@@ -1,83 +1,94 @@
 # EMI-Loan-Tracker
 
-A loan and EMI tracker written in Java (Maven). It is being built as a course project for
-*Software Design and Architecture*, with the aim of looking simple while handling the parts of
-lending that are easy to get wrong: **money precision, a loan state machine, late fees and
-idempotent payments**.
+A loan and EMI tracker in Java (Maven, Spring Boot), built for *Software Design and Architecture*.
+It looks simple but handles the parts of lending that are easy to get wrong: **money precision, a
+loan lifecycle state machine, late fees, and idempotent payments**.
 
 ## Status
 
-Work in progress. The domain core is implemented and unit-tested; the amortization engine,
-payments and persistence are not built yet.
+The domain layer is built and tested. Persistence is partly done (ledger repository). Application
+services, the scheduler and the web UI are not built yet.
 
 | Area | State |
 |---|---|
-| `Money` value object (integer minor units, explicit rounding) | Done, tested |
-| `Loan` domain model with validation | Done, tested |
-| Loan lifecycle (State pattern: Active → Due → Overdue → Delinquent → Closed) | Done, tested against a fake context |
-| Rate lookup (Strategy: fixed and floating) | Done, tested |
-| Loan creation (Factory Method + Builder) | Done, tested |
-| `Schedule` / `Installment` data model | Skeleton: holds and validates a schedule, does not generate one |
-| `ScheduleLoanContext` (connects the State classes to a schedule and a calendar) | Done, tested; "paid" is tracked per installment only, no partial payments yet |
-| Amortization engine (EMI, remainder handling) | Not started |
-| Late fees and payment allocation | Not started |
-| Payments (idempotency keys, webhook, gateway adapter) | Not started |
-| Append-only ledger on PostgreSQL | Not started |
-| Domain events, notifications, audit log | Not started |
+| `Money` (whole minor units, explicit rounding, no floats) | Done, tested |
+| `Loan` model, `LoanFactory`, `LoanBuilder` | Done, tested |
+| Loan lifecycle: State pattern + `ScheduleLoanContext` | Done, tested |
+| Rate lookup: `RateStrategy` (fixed, floating) | Done, tested; **not yet used by the engine** |
+| Amortization engine: EMI, month-end dates, last installment absorbs remainder, regeneration after prepayment or rate change | Done, tested; see known gaps |
+| Ledger: `LedgerRepository`, `PostgresLedgerRepository`, SQL schema | Done; integration test needs a running PostgreSQL |
+| Late fees: `FlatLateFeePolicy`, `DailyAccruingLateFeePolicy`, `FeeAccrualService` | Done, tested |
+| Payments: allocation, idempotent `PaymentService`, webhook (signature + freshness) | Done, tested |
+| Payment gateway: `VendorGatewayAdapter` + `ResilientPaymentGateway` (retry, circuit breaker) | Done, tested |
+| Events, `NotificationDispatcher`, `AuditLogger` | Done, tested |
+| Daily due-date scheduler | Not started |
+| Application services (real `DuesProvider`, REST/MVC controllers) | Not started |
 | Web UI (Thymeleaf) | Not started |
+
+### Known gaps
+- The engine ignores `RateStrategy` and `dueDayOfMonth`: floating-rate loans currently generate zero
+  interest and due dates follow the start date.
+- Payment splits are carried by events, not stored in the ledger; events are in-process and not
+  durable (ADR 0003, 0004).
+- `mvn test` needs a PostgreSQL at `localhost:5432` for the one integration test.
 
 ## Architecture
 
-Layered architecture with event-driven side effects and a server-rendered UI:
-
-1. Presentation (Spring Boot MVC + Thymeleaf), planned
-2. Application services
-3. Domain
-4. Repository / infrastructure (PostgreSQL with an append-only ledger), planned
-
-Money is held as `long` minor units, never floating point. The domain layer has no framework
-dependencies. The reasoning, alternatives and trade-offs are in
-[`docs/architecture-decision.md`](docs/architecture-decision.md).
+Layered architecture with event-driven side effects. The domain is plain Java with no framework
+code; Spring and PostgreSQL sit at the edge. Money is stored as `long` minor units. See
+[`docs/architecture-decision.md`](docs/architecture-decision.md) and the C4 diagrams in
+[`docs/c4-architecture.md`](docs/c4-architecture.md).
 
 ## Design patterns
 
 | Pattern | Where | Purpose |
 |---|---|---|
-| State | `domain/loan/state` (`LoanState` and five states) | Loan lifecycle transitions without `switch` chains |
-| Strategy | `domain/rate` (`RateStrategy`, `FixedRateStrategy`, `FloatingRateStrategy`) | Interchangeable rate lookup |
-| Factory Method | `domain/LoanFactory` | Creates fixed- and floating-rate loans |
-| Builder | `domain/LoanBuilder` (`Loan.builder()`) | Assembles a `Loan` from its many fields |
-| Facade, Adapter | Planned | Amortization engine boundary, payment gateway boundary |
+| State | `domain/loan/state` | Loan lifecycle without `switch` chains |
+| Strategy | `domain/rate`, `domain/fee` | Pluggable rate lookup and late-fee rules |
+| Observer | `domain/event`, `notification`, `audit` | Notifications and auditing react to events |
+| Factory Method (simple factory) | `LoanFactory` | Creates fixed- and floating-rate loans |
+| Builder | `LoanBuilder` | Assembles a `Loan` from its many fields |
+| Adapter | `VendorGatewayAdapter` | Isolates the payment provider |
+| Decorator | `ResilientPaymentGateway` | Adds retry and a circuit breaker to any gateway |
+| Repository | `LedgerRepository` | Hides storage from the domain |
 
-How the SOLID principles apply, with one documented refactor and the known gaps, is in
-[`docs/solid-design.md`](docs/solid-design.md).
+What each one is, why it was chosen and how it works: [`docs/design-patterns.md`](docs/design-patterns.md).
+SOLID mapping and one documented refactor: [`docs/solid-design.md`](docs/solid-design.md).
+Decisions and trade-offs: [`docs/adr/`](docs/adr) and the architecture decision.
+Course report: [`reports/README.md`](reports/README.md).
 
 ## Project layout
 
 ```
-src/main/java/com/emitracker/domain
-├── Loan, LoanBuilder, LoanFactory, LoanStatus, RateType, Money
-├── loan/state      State pattern: LoanState, LoanContext, five state classes
-├── rate            Strategy pattern: RateStrategy and implementations
-└── schedule        Schedule, Installment (skeleton)
-src/test/java/...   JUnit 5 tests mirroring the main packages
-docs/               Architecture decision, SOLID write-up, UI/DB/UML drafts (PDF)
+src/main/java/com/emitracker
+├── domain
+│   ├── Loan, LoanBuilder, LoanFactory, Money, enums
+│   ├── loan/state     State pattern; ScheduleLoanContext drives it
+│   ├── rate           Strategy: fixed, floating
+│   ├── schedule       Schedule, Installment, AmortizationEngine
+│   ├── fee            Late-fee policies, FeeAccrualService
+│   ├── payment        Allocator, PaymentService; gateway/ and webhook/
+│   ├── ledger         LedgerEntry, LedgerRepository, LedgerWriter
+│   ├── event          Events, EventBus
+│   ├── notification   NotificationDispatcher, senders
+│   └── audit          AuditLogger, AuditLog
+└── infrastructure/persistence   PostgresLedgerRepository
 ```
 
 ## Build and test
 
-Requires Java 25 and Maven.
+Requires Java 21 and Maven. The domain tests need nothing else.
 
 ```
 mvn test
 ```
 
-## Roadmap
+The integration test `PostgresLedgerRepositoryTest` needs PostgreSQL at `localhost:5432`
+(database `emitracker`, user `admin`) with the table from `docs/ledger_schema.sql`.
 
-1. ~~Real `LoanContext` implementation backed by a schedule~~ (done: `ScheduleLoanContext`)
-2. Amortization engine (EMI formula; last installment absorbs the rounding remainder)
-3. Late fees (grace period, fixed and daily-accruing) and payment allocation (fees → interest → principal)
-4. Payment processing with idempotency keys, behind an adapter, with retry and circuit breaker
-5. Ledger and PostgreSQL persistence
-6. Domain events feeding notifications and the audit log
-7. Thymeleaf web UI
+## Roadmap
+1. Daily due-date scheduler (scan, state transitions, fee accrual)
+2. Wire `RateStrategy` and `dueDayOfMonth` into the amortization engine
+3. A real `DuesProvider` from the schedule and ledger
+4. Thymeleaf UI
+5. Outbox for durable events

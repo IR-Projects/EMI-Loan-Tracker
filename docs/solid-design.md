@@ -130,7 +130,15 @@ be tested without building a whole loan.
 | Lifecycle transitions | `LoanState` and `ActiveState`, `DueState`, `OverdueState`, `DelinquentState`, `ClosedState` |
 | Which interest rate applies on a date | `RateStrategy`, `FixedRateStrategy`, `FloatingRateStrategy` |
 | Money arithmetic and rounding | `Money` |
-| Amortization schedule data and its invariants (skeleton) | `Schedule`, `Installment` |
+| Amortization schedule data and its invariants | `Schedule`, `Installment` |
+| Generating a schedule | `AmortizationEngine` |
+| How much a late installment costs | `LateFeePolicy`, `FlatLateFeePolicy`, `DailyAccruingLateFeePolicy` |
+| Turning a fee policy into ledger entries (once per day) | `FeeAccrualService` |
+| Splitting a payment: fees, then interest, then principal | `PaymentAllocator` |
+| Recording a payment exactly once | `PaymentService`, `LedgerWriter` |
+| Proving a webhook is genuine and fresh | `WebhookSignatureVerifier`, `WebhookHandler` |
+| Talking to a payment provider; surviving its failures | `VendorGatewayAdapter`, `ResilientPaymentGateway` |
+| Telling the borrower; recording what happened | `NotificationDispatcher`, `AuditLogger` (both fed by `EventBus`) |
 
 ### Principle by principle
 
@@ -143,6 +151,10 @@ implementation; code written against the interface does not change. *Limit:* add
 state means writing a class **and** editing the neighbouring states that should transition into
 it, because states return concrete singletons such as `DueState.INSTANCE`. The pattern removes
 the `switch`, but it does not make state changes fully additive.
+
+The same holds for fees: a new late-fee rule is a new `LateFeePolicy`, and `FeeAccrualService`
+does not change. Notifications follow the same idea through events: a new message is a new
+subscription in `NotificationDispatcher`, and the code that causes the event is untouched.
 
 **L: Liskov Substitution.** Every `LoanState` honours the same contract: each `on…` event returns
 the resulting state, never `null`, and the default is "no change" (`this`). `ClosedState` is
@@ -166,13 +178,14 @@ architecture decision requires.
 
 ## 3. Known gaps
 
+- **`AmortizationEngine` does not use `RateStrategy` or `dueDayOfMonth`.** It reads the loan's
+  stored rate, which is 0 for floating-rate loans, so those generate zero interest. Due dates
+  follow the start date, not the chosen due day. (Month-end dates are handled correctly.)
 - **`Loan` is not yet wired to the state objects.** It still stores a plain `LoanStatus`. The
-  states are driven by `ScheduleLoanContext` (a schedule, the set of paid installments, and
-  "today"), which is where the lifecycle now lives; connecting a `Loan` to a context is part of
-  the application-service work. "Paid" is per whole installment, so partial payments and fee
-  allocation will replace that bookkeeping later.
-- **`RateStrategy` is not yet used by anything outside its own package and tests.** `Loan` stores
-  `interestRateBps` and a `RateType`; the amortization engine is where a strategy will be injected.
-- **`Schedule` and `Installment` are skeletons.** They enforce invariants but nothing generates a
-  schedule yet (EMI formula, month-end handling, last installment absorbing the remainder).
+  states are driven by `ScheduleLoanContext`, which is where the lifecycle lives; connecting a
+  `Loan` to a context is application-service work. "Paid" there means a whole installment.
+- **Payment splits live in events, not in the ledger** (ADR 0004), and events are in-process
+  and not durable (ADR 0003).
+- **`DuesProvider` has no real implementation yet.** `PaymentService` and `WebhookHandler` take
+  what is owed from it; computing that from the schedule and ledger is the next integration step.
 - **`LoanContext` is wider than the states need** (see Interface Segregation above).

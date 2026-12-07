@@ -10,7 +10,7 @@ We are building a Loan/EMI tracker for a two-person Software Design and Architec
 
 **Known constraints:**
 - Build tool: Maven.
-- Java: 25 LTS.
+- Java: 21 (as set in `pom.xml`).
 - Package root: `com.emitracker`.
 - Persistence: PostgreSQL (planned).
 - UI: A web UI is required by the professor (verbally confirmed; pending written confirmation before final commitment to Thymeleaf).
