@@ -1,18 +1,22 @@
 package com.emitracker.infrastructure.persistence;
 
-import com.emitracker.domain.Money;
-import com.emitracker.domain.ledger.LedgerEntry;
-import com.emitracker.domain.ledger.LedgerEntryType;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-
 import java.time.LocalDateTime;
 import java.util.Currency;
 import java.util.List;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+
+import com.emitracker.domain.Money;
+import com.emitracker.domain.ledger.LedgerEntry;
+import com.emitracker.domain.ledger.LedgerEntryType;
+
+@EnabledIfEnvironmentVariable(named = "EMI_DB_TESTS", matches = "true")
+  
 
 @SpringBootTest
 class PostgresLedgerRepositoryTest {
