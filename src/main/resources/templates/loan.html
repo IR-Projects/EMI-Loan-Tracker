@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loan</title>
+  <link rel="stylesheet" th:href="@{/css/app.css}">
+</head>
+<body>
+  <div class="topbar"><div class="inner"><a th:href="@{/}">EMI Loan Tracker</a></div></div>
+  <main>
+    <a class="back" th:href="@{/}">&larr; All loans</a>
+    <h1><span th:text="${details.loan().getName()}">Loan</span>
+        <span class="badge" th:classappend="'state-' + ${statusLabel}" th:text="${statusLabel}">Active</span></h1>
+    <p class="sub"><span th:text="${details.loan().getLenderName()}"></span> &middot; <span class="mono" th:text="${details.loan().getId()}"></span></p>
+
+    <div class="flash ok" th:if="${message}" th:text="${message}"></div>
+    <div class="flash err" th:if="${error}" th:text="${error}"></div>
+
+    <div class="card">
+      <h2>What is owed now</h2>
+      <div class="tiles">
+        <div class="tile"><div class="label">Fees</div><div class="value" th:text="${dues.fees()}"></div></div>
+        <div class="tile"><div class="label">Interest</div><div class="value" th:text="${dues.interest()}"></div></div>
+        <div class="tile"><div class="label">Principal</div><div class="value" th:text="${dues.principal()}"></div></div>
+        <div class="tile total"><div class="label">Total</div><div class="value" th:text="${dues.total()}"></div></div>
+      </div>
+      <p class="hint">Whole loan still outstanding: <strong th:text="${details.position().outstandingTotal()}"></strong></p>
+    </div>
+
+    <div class="card">
+      <h2>Make a payment</h2>
+      <form class="pay" method="post" th:action="@{/loans/{id}/pay(id=${details.loan().getId()})}">
+        <input type="hidden" name="key" th:value="${paymentKey}">
+        <input type="number" name="amount" step="0.01" min="0.01" required placeholder="Amount in TRY">
+        <button type="submit">Pay</button>
+      </form>
+      <p class="hint">Payments cover fees first, then interest, then principal. Sending the same form twice is recorded once.</p>
+    </div>
+
+    <div class="card">
+      <h2>Schedule</h2>
+      <table>
+        <thead><tr><th>#</th><th>Due</th><th class="num">Installment</th><th class="num">Remaining</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr th:each="i : ${details.position().installments()}">
+            <td th:text="${i.number()}"></td>
+            <td th:text="${i.dueDate()}"></td>
+            <td class="num" th:text="${i.totalDue()}"></td>
+            <td class="num" th:text="${i.remaining()}"></td>
+            <td><span class="pill" th:classappend="'st-' + ${i.status()}" th:text="${i.status()}"></span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Payment and fee history</h2>
+      <table>
+        <thead><tr><th>When</th><th>Type</th><th class="num">Amount</th></tr></thead>
+        <tbody>
+          <tr th:each="e : ${ledger}">
+            <td th:text="${#temporals.format(e.timestamp(), 'dd MMM yyyy HH:mm')}"></td>
+            <td><span class="pill" th:classappend="'type-' + ${e.type()}" th:text="${e.type()}"></span></td>
+            <td class="num" th:text="${e.amount()}"></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="empty" th:if="${#lists.isEmpty(ledger)}">Nothing recorded yet.</p>
+    </div>
+
+    <div class="card">
+      <h2>Notifications</h2>
+      <ul class="notes">
+        <li th:each="n : ${notifications}"><strong th:text="${n.subject()}"></strong><span th:text="${n.body()}"></span></li>
+      </ul>
+      <p class="empty" th:if="${#lists.isEmpty(notifications)}">No notifications yet.</p>
+    </div>
+
+    <div class="card">
+      <h2>Audit log</h2>
+      <table>
+        <thead><tr><th>When</th><th>Event</th><th>Details</th></tr></thead>
+        <tbody>
+          <tr th:each="a : ${audit}">
+            <td th:text="${#temporals.format(a.at(), 'dd MMM HH:mm')}"></td>
+            <td><span class="pill" th:text="${a.eventType()}"></span></td>
+            <td class="mono" th:text="${a.description()}"></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="empty" th:if="${#lists.isEmpty(audit)}">No events yet.</p>
+    </div>
+  </main>
+</body>
+</html>

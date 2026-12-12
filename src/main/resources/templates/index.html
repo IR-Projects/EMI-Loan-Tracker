@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EMI Loan Tracker</title>
+  <link rel="stylesheet" th:href="@{/css/app.css}">
+</head>
+<body>
+  <div class="topbar"><div class="inner"><a th:href="@{/}">EMI Loan Tracker</a></div></div>
+  <main>
+    <div class="row-actions">
+      <h1>Loans</h1>
+      <form method="post" th:action="@{/scan}"><button class="secondary" type="submit">Run daily scan now</button></form>
+    </div>
+    <p class="sub">Open a loan to see what is owed, pay, and follow its history.</p>
+    <div class="flash ok" th:if="${message}" th:text="${message}"></div>
+
+    <div class="card" th:if="${!dashboard.overdue().isEmpty()}">
+      <h2>Overdue</h2>
+      <table><tbody>
+        <tr th:each="d : ${dashboard.overdue()}">
+          <td><a class="loanlink" th:href="@{/loans/{id}(id=${d.loanId()})}" th:text="${d.loanName()}">loan</a></td>
+          <td>Installment <span th:text="${d.installmentNumber()}"></span>, due <span th:text="${d.dueDate()}"></span></td>
+          <td class="num" th:text="${d.amount()}"></td>
+        </tr>
+      </tbody></table>
+    </div>
+
+    <div class="card" th:if="${!dashboard.upcoming().isEmpty()}">
+      <h2>Due in the next 7 days</h2>
+      <table><tbody>
+        <tr th:each="d : ${dashboard.upcoming()}">
+          <td><a class="loanlink" th:href="@{/loans/{id}(id=${d.loanId()})}" th:text="${d.loanName()}">loan</a></td>
+          <td>Installment <span th:text="${d.installmentNumber()}"></span>, due <span th:text="${d.dueDate()}"></span></td>
+          <td class="num" th:text="${d.amount()}"></td>
+        </tr>
+      </tbody></table>
+    </div>
+
+    <div class="card">
+      <h2>All loans</h2>
+      <table>
+        <thead><tr><th>Loan</th><th>Lender</th><th>State</th><th>Next due</th><th class="num">Outstanding</th></tr></thead>
+        <tbody>
+          <tr th:each="l : ${loans}">
+            <td><a class="loanlink" th:href="@{/loans/{id}(id=${l.id()})}" th:text="${l.name()}">name</a></td>
+            <td th:text="${l.lenderName()}"></td>
+            <td><span class="badge" th:classappend="'state-' + ${#strings.capitalize(#strings.toLowerCase(l.status()))}" th:text="${#strings.capitalize(#strings.toLowerCase(l.status()))}">Active</span></td>
+            <td th:text="${l.nextDueDate()} ?: '-'"></td>
+            <td class="num" th:text="${l.outstanding()}"></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="empty" th:if="${#lists.isEmpty(loans)}">No loans yet.</p>
+    </div>
+  </main>
+</body>
+</html>

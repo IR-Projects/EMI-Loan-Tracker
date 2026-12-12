@@ -6,28 +6,28 @@ loan lifecycle state machine, late fees, and idempotent payments**.
 
 ## Status
 
-The domain layer is built and tested. Persistence is partly done (ledger repository). Application
-services, the scheduler and the web UI are not built yet.
+The domain layer, persistence (users, loans, schedules, ledger), the application layer, the daily
+scan and a basic Thymeleaf UI are built. Missing: login, a loan-creation page, floating-rate loans
+in the application service.
 
 | Area | State |
 |---|---|
 | `Money` (whole minor units, explicit rounding, no floats) | Done, tested |
 | `Loan` model, `LoanFactory`, `LoanBuilder` | Done, tested |
 | Loan lifecycle: State pattern + `ScheduleLoanContext` | Done, tested |
-| Rate lookup: `RateStrategy` (fixed, floating) | Done, tested; **not yet used by the engine** |
+| Rate lookup: `RateStrategy` (fixed, floating) | Done, tested; used by the engine |
 | Amortization engine: EMI, month-end dates, last installment absorbs remainder, regeneration after prepayment or rate change | Done, tested; see known gaps |
 | Ledger: `LedgerRepository`, `PostgresLedgerRepository`, SQL schema | Done; integration test needs a running PostgreSQL |
 | Late fees: `FlatLateFeePolicy`, `DailyAccruingLateFeePolicy`, `FeeAccrualService` | Done, tested |
 | Payments: allocation, idempotent `PaymentService`, webhook (signature + freshness) | Done, tested |
 | Payment gateway: `VendorGatewayAdapter` + `ResilientPaymentGateway` (retry, circuit breaker) | Done, tested |
 | Events, `NotificationDispatcher`, `AuditLogger` | Done, tested |
-| Daily due-date scheduler | Not started |
-| Application services (real `DuesProvider`, REST/MVC controllers) | Not started |
-| Web UI (Thymeleaf) | Not started |
+| Daily due-date scan: `DueDateScanner` + `ScheduledScan` | Done, tested |
+| Application layer: `LoanApplicationService`, `LoanPosition`, `LedgerDuesProvider`, JDBC repositories | Done, tested |
+| Webhook endpoint and payment pages (`web/`) | Done; cross-layer test in `WebhookWithApplicationLayerTest` |
+| Web UI (Thymeleaf): loans, dashboard, loan page, pay form, schedule, history, notifications, audit | Basic version done; no login or loan-creation page |
 
 ### Known gaps
-- The engine ignores `RateStrategy` and `dueDayOfMonth`: floating-rate loans currently generate zero
-  interest and due dates follow the start date.
 - Payment splits are carried by events, not stored in the ledger; events are in-process and not
   durable (ADR 0003, 0004).
 - `mvn test` needs a PostgreSQL at `localhost:5432` for the one integration test.
@@ -87,8 +87,6 @@ The integration test `PostgresLedgerRepositoryTest` needs PostgreSQL at `localho
 (database `emitracker`, user `admin`) with the table from `docs/ledger_schema.sql`.
 
 ## Roadmap
-1. Daily due-date scheduler (scan, state transitions, fee accrual)
-2. Wire `RateStrategy` and `dueDayOfMonth` into the amortization engine
-3. A real `DuesProvider` from the schedule and ledger
-4. Thymeleaf UI
-5. Outbox for durable events
+1. Login (replaces `DemoUser`) and a loan-creation page
+2. Floating-rate loans in `LoanApplicationService`
+3. Outbox for durable events
