@@ -11,7 +11,11 @@
   <main>
     <div class="row-actions">
       <h1>Loans</h1>
-      <form method="post" th:action="@{/scan}"><button class="secondary" type="submit">Run daily scan now</button></form>
+      <div style="display:flex;gap:8px">
+        <form method="post" th:action="@{/scan}"><button class="secondary" type="submit">Run daily scan now</button></form>
+        <form method="post" th:action="@{/demo/reset}" th:if="${demoMode}"
+              onsubmit="return confirm('Delete all demo loans and payments and start a fresh demo loan?');"><button class="secondary" type="submit">Reset demo</button></form>
+      </div>
     </div>
     <p class="sub">Open a loan to see what is owed, pay, and follow its history.</p>
     <div class="flash ok" th:if="${message}" th:text="${message}"></div>

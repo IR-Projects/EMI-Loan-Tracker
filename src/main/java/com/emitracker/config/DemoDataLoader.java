@@ -33,6 +33,11 @@ public class DemoDataLoader implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
+        seed();
+    }
+
+    /** Creates the demo loan if the demo user has none. Also used by the reset button. */
+    public void seed() {
         UUID userId = user.id();
         if (!loans.listLoans(userId).isEmpty()) {
             return;

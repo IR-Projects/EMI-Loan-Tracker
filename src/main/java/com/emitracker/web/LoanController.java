@@ -11,6 +11,7 @@ import com.emitracker.domain.ledger.LedgerRepository;
 import com.emitracker.domain.notification.InMemoryNotificationSender;
 import com.emitracker.domain.payment.IdempotencyConflictException;
 import com.emitracker.domain.payment.PaymentResult;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -42,10 +43,12 @@ public class LoanController {
     private final InMemoryAuditLog audit;
     private final DemoUser user;
     private final Clock clock;
+    private final boolean demoMode;
 
     public LoanController(LoanApplicationService loans, DueDateScanner scanner, LedgerRepository ledger,
                           InMemoryNotificationSender notifications, InMemoryAuditLog audit,
-                          DemoUser user, Clock clock) {
+                          DemoUser user, Clock clock,
+                          @Value("${emitracker.demo:false}") boolean demoMode) {
         this.loans = loans;
         this.scanner = scanner;
         this.ledger = ledger;
@@ -53,6 +56,7 @@ public class LoanController {
         this.audit = audit;
         this.user = user;
         this.clock = clock;
+        this.demoMode = demoMode;
     }
 
     @GetMapping("/")
@@ -60,6 +64,7 @@ public class LoanController {
         UUID userId = user.id();
         model.addAttribute("loans", loans.listLoans(userId));
         model.addAttribute("dashboard", loans.dashboard(userId));
+        model.addAttribute("demoMode", demoMode);
         return "index";
     }
 
